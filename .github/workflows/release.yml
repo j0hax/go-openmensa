@@ -1,0 +1,55 @@
+# Builds ready-to-run binaries for Linux, macOS and Windows with GoReleaser
+# (configured in .goreleaser.yaml) and attaches them to a GitHub release, so
+# users don't need a Go toolchain. Runs when a version tag (v…) is pushed;
+# can also be started manually — that only runs a --snapshot build and
+# uploads it as workflow artifacts, without creating a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history: GoReleaser generates the changelog from the
+          # commits since the previous tag.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Without a tag there is no release to make; the snapshot still runs
+      # the whole pipeline (tests, archives, checksums) so the binaries can
+      # be tried before tagging.
+      - name: Snapshot build
+        if: github.ref_type != 'tag'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          args: release --snapshot --clean
+
+      - name: Upload snapshot artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmensa-snapshot
+          path: dist/

@@ -1,0 +1,46 @@
+version: 2
+
+before:
+  hooks:
+    # Run the test suite before any release or snapshot build.
+    - go test ./...
+
+builds:
+  # A single static binary per target, so the CLI runs without a Go
+  # toolchain or a C compiler.
+  - main: ./cmd/openmensa
+    binary: openmensa
+    targets:
+      - linux_amd64
+      - linux_arm64
+      - darwin_amd64
+      - darwin_arm64
+      - windows_amd64
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+
+archives:
+  # openmensa-2.0.0-macos-arm64.tar.gz etc. — "macos" instead of the Go name
+  # "darwin", a .zip for Windows, everything else .tar.gz. Each archive wraps
+  # a single folder with the binary, README and LICENSE.
+  - formats: [ tar.gz ]
+    format_overrides:
+      - goos: windows
+        formats: [ zip ]
+    name_template: "{{ .ProjectName }}-{{ .Version }}-{{ if eq .Os \"darwin\" }}macos{{ else }}{{ .Os }}{{ end }}-{{ .Arch }}"
+    wrap_in_directory: true
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^Merge pull request'
+      - '^Merge branch'
