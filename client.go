@@ -22,20 +22,76 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	json "encoding/json/v2"
 )
 
-// Version is the semantic version of this library.
-const Version = "2.0.0"
+// modulePath is the module path of this library, used to find its own
+// entry in the build information embedded in a binary.
+const modulePath = "github.com/j0hax/go-openmensa/v2"
+
+// fallbackVersion is the version reported when a binary carries no other
+// version information, such as in tests and untagged source builds.
+const fallbackVersion = "2.0.0"
+
+// version is rewritten with the release tag by GoReleaser via
+// -ldflags -X. It stays empty in ordinary source builds.
+var version string
 
 const (
-	defaultEndpoint  = "https://openmensa.org/api/v2"
-	defaultUserAgent = "go-openmensa/" + Version
-	defaultTimeout   = 10 * time.Second
+	defaultEndpoint = "https://openmensa.org/api/v2"
+	defaultTimeout  = 10 * time.Second
+
+	// userAgentPrefix is the User-Agent prefix, without the version.
+	userAgentPrefix = "go-openmensa/"
 )
+
+// resolvedVersion reports the version of this library in the running
+// binary. The result is computed once and cached.
+var resolvedVersion = sync.OnceValue(func() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := versionFromBuildInfo(bi); v != "" {
+			return v
+		}
+	}
+	return fallbackVersion
+})
+
+// ResolvedVersion returns the version of this library as reported by the
+// running binary: the release tag for binaries built by GoReleaser, the
+// dependency version for library consumers, or the source default
+// otherwise.
+func ResolvedVersion() string {
+	return resolvedVersion()
+}
+
+// versionFromBuildInfo extracts this library's version from the
+// dependency list embedded in a binary, returning "" when the library is
+// not a recorded dependency — which is the case when building the
+// library or its CLI themselves.
+func versionFromBuildInfo(bi *debug.BuildInfo) string {
+	// The Go toolchain records every dependency, including this one,
+	// with its exact module version.
+	for _, dep := range bi.Deps {
+		if dep.Path == modulePath && validBuildVersion(dep.Version) {
+			return strings.TrimPrefix(dep.Version, "v")
+		}
+	}
+	return ""
+}
+
+// validBuildVersion reports whether v is a real module version, as
+// opposed to the "(devel)" placeholder used for untagged source builds.
+func validBuildVersion(v string) bool {
+	return v != "" && v != "(devel)"
+}
 
 // Client is the entry point for all OpenMensa API calls.
 //
@@ -80,7 +136,7 @@ func NewClient(opts ...Option) *Client {
 	c := &Client{
 		http:      &http.Client{Timeout: defaultTimeout},
 		endpoint:  defaultEndpoint,
-		userAgent: defaultUserAgent,
+		userAgent: userAgentPrefix + resolvedVersion(),
 	}
 	for _, opt := range opts {
 		opt(c)

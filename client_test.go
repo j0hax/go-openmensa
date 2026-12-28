@@ -13,7 +13,7 @@ func TestNewClientDefaults(t *testing.T) {
 	if c.endpoint != defaultEndpoint {
 		t.Errorf("endpoint = %q, want %q", c.endpoint, defaultEndpoint)
 	}
-	if want := "go-openmensa/" + Version; c.userAgent != want {
+	if want := "go-openmensa/" + ResolvedVersion(); c.userAgent != want {
 		t.Errorf("userAgent = %q, want %q", c.userAgent, want)
 	}
 	if c.http.Timeout != defaultTimeout {
@@ -54,7 +54,7 @@ func TestUserAgentSent(t *testing.T) {
 	if _, err := client.Canteens.Get(context.Background(), 7); err != nil {
 		t.Fatal(err)
 	}
-	if want := "go-openmensa/" + Version; gotAgent != want {
+	if want := "go-openmensa/" + ResolvedVersion(); gotAgent != want {
 		t.Errorf("User-Agent = %q, want %q", gotAgent, want)
 	}
 }

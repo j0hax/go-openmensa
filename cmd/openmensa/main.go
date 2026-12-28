@@ -50,7 +50,7 @@ func run(args []string, stdout io.Writer) error {
 	case "menu":
 		return runMenu(ctx, client, stdout, args[1:])
 	case "version":
-		fmt.Fprintf(stdout, "openmensa %s\n", openmensa.Version)
+		fmt.Fprintf(stdout, "openmensa %s\n", openmensa.ResolvedVersion())
 		return nil
 	case "help", "-h", "--help":
 		usage(stdout)

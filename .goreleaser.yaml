@@ -20,6 +20,13 @@ builds:
       - CGO_ENABLED=0
     flags:
       - -trimpath
+    ldflags:
+      # Rewrite the version variable with the release tag (without its
+      # "v" prefix) so release binaries report the correct version in
+      # their User-Agent string and "openmensa version" output. The
+      # variable is unexported; -X targets it by the package's import
+      # path.
+      - -s -w -X github.com/j0hax/go-openmensa/v2.version={{ .Version }}
 
 archives:
   # openmensa-2.0.0-macos-arm64.tar.gz etc. — "macos" instead of the Go name
