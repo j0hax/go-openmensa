@@ -1,0 +1,16 @@
+[
+  {
+    "id": 260,
+    "name": "Gemüse-Couscouspfanne",
+    "category": "Alternativ-Angebot",
+    "notes": ["ovo-lacto-vegetabil", "mensaVital", "ovo-lacto-vegetabil"],
+    "prices": { "students": 2.3, "employees": 3.65, "others": 4.6 }
+  },
+  {
+    "id": 10900,
+    "name": "Hähnchenschnitzel mit Brötchen",
+    "category": "Cafeteria Heiße Theke",
+    "notes": [],
+    "prices": { "pupils": 2.4, "others": 4.3 }
+  }
+]

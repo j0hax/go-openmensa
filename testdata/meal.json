@@ -1,0 +1,7 @@
+{
+  "id": 260,
+  "name": "Gemüse-Couscouspfanne",
+  "category": "Alternativ-Angebot",
+  "notes": ["ovo-lacto-vegetabil", "mensaVital"],
+  "prices": { "students": 2.3, "employees": 3.65, "others": 4.6 }
+}

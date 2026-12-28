@@ -1,165 +1,127 @@
 package openmensa
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
+	"iter"
 	"strconv"
 	"time"
+
+	json "encoding/json/v2"
 )
 
-// Simplified ISO 8601 date layout used by OpenMensa.
-//
-// Can be used for Time.Format() et al.
-const DateLayout = "2006-01-02"
-
-// Meal is the representation of a canteen's menu item.
+// Meal is a single menu item served by a canteen on a given day.
 type Meal struct {
-	// Id is a unique identifier for the meal.
-	Id int `json:"id"`
+	// ID is the unique identifier of the meal.
+	ID int `json:"id"`
 	// Name is the title of the meal.
 	Name string `json:"name"`
-	// Optional category metadata
+	// Category is optional category metadata, e.g. "Suppen" or "Hauptgericht".
 	Category string `json:"category"`
-	// Notes include extra information, such as allergens.
+	// Notes contains extra information such as allergen or diet labels.
 	Notes []string `json:"notes"`
-	// Prices vary for different groups of patrons.
+	// Prices maps patron groups to prices in euros.
 	//
-	// Note that the groups vary by canteen operator.
-	// Typically these include "students", "employees", "others", and "pupils".
+	// The set of groups varies by canteen operator; common keys are
+	// "students", "employees", "others", and "pupils".
 	Prices map[string]float64 `json:"prices"`
 }
 
-// UnmarshalJSON is a custom unmarshaller for Meals.
-// This function acts as a regular json.Unmarshal, but removes duplicate note entries.
-//
-// This function may be removed should the official OpenMensa API perform server-side duplicate handling one day.
-func (m *Meal) UnmarshalJSON(data []byte) error {
-	// To avoid infinite unmarshal recursions, a type alias is used.
-	// Big thanks to https://biscuit.ninja/posts/go-avoid-an-infitine-loop-with-custom-json-unmarshallers/
-	type TmpType Meal
-	var tmpMeal TmpType
+// String returns the meal's name.
+func (m Meal) String() string { return m.Name }
 
-	err := json.Unmarshal(data, &tmpMeal)
-	if err != nil {
+// UnmarshalJSON decodes a meal, removing duplicate entries from Notes.
+//
+// The OpenMensa API sometimes lists the same note twice for one meal; this
+// keeps the Notes slice clean. It can be dropped once the API deduplicates
+// server-side.
+func (m *Meal) UnmarshalJSON(data []byte) error {
+	// Decode through a type alias to avoid infinite recursion.
+	type mealAlias Meal
+	var tmp mealAlias
+	if err := json.Unmarshal(data, &tmp); err != nil {
 		return err
 	}
+	*m = Meal(tmp)
 
-	// Convert from the temporary type to our regular struct
-	*m = Meal(tmpMeal)
-
-	// Remove duplicate notes
-	exists := make(map[string]bool, len(m.Notes))
-	new := make([]string, 0, len(m.Notes))
-	for _, item := range m.Notes {
-		if !exists[item] {
-			exists[item] = true
-			new = append(new, item)
+	seen := make(map[string]bool, len(m.Notes))
+	notes := make([]string, 0, len(m.Notes))
+	for _, note := range m.Notes {
+		if !seen[note] {
+			seen[note] = true
+			notes = append(notes, note)
 		}
 	}
-	m.Notes = new
-
+	m.Notes = notes
 	return nil
 }
 
-// Menu represents all meals served by a canteen on a given day.
-//
-// In German, this is the semantic equivalent to a "Speiseplan"
+// Menu is the set of meals a canteen serves on a given day.
 type Menu struct {
-	Day   Day    `json:"date"`
+	// Day describes the opening status on the day of the menu.
+	Day Day `json:"day"`
+	// Meals are the meals served that day.
 	Meals []Meal `json:"meals"`
 }
 
-// Custom unmarshaller to get around the inconsistency between
-// /canteens/{id}/days/{date}, which returns an object with two attributes, and
-// /canteens/{id}/meals, which returns two attributes and meals directly
+// MealsService handles requests related to meals.
 //
-// This function may be removed should the official OpenMensa API return opening information as a single JSON object one day.
-func (m *Menu) UnmarshalJSON(data []byte) error {
-	var interim struct {
-		Date   Opening `json:"date"`
-		Closed bool    `json:"closed"`
-		Meals  []Meal  `json:"meals"`
-	}
-
-	err := json.Unmarshal(data, &interim)
-	if err != nil {
-		return err
-	}
-
-	*m = Menu{
-		Day: Day{
-			Date:   interim.Date,
-			Closed: interim.Closed,
-		},
-		Meals: interim.Meals,
-	}
-
-	return nil
+// Get it from [Client.Meals].
+type MealsService struct {
+	client *Client
 }
 
-// MenuOn returns returns all meals served by a canteen on a given date.
-func (c *Canteen) MenuOn(date time.Time) (*Menu, error) {
-	dateResponse, err := c.Day(date)
-	if err != nil {
-		return nil, err
-	}
-
+// List returns the meals served by the given canteen on the given date.
+func (s *MealsService) List(ctx context.Context, canteenID int, date time.Time) ([]Meal, error) {
 	strDate := date.Format(DateLayout)
-	cid := strconv.Itoa(c.Id)
-
-	mList := make([]Meal, 0, 10)
-	err = getUnmarshal(&mList, "canteens", cid, "days", strDate, "meals")
-	if err != nil {
-		return nil, fmt.Errorf("retrieve menu for canteen ID %d on %s: %w", c.Id, strDate, err)
+	var meals []Meal
+	path := "canteens/" + strconv.Itoa(canteenID) + "/days/" + strDate + "/meals"
+	if err := s.client.get(ctx, path, nil, &meals); err != nil {
+		return nil, fmt.Errorf("retrieve meals for canteen %d on %s: %w", canteenID, strDate, err)
 	}
-
-	menu := Menu{
-		Day:   *dateResponse,
-		Meals: mList,
-	}
-
-	return &menu, nil
+	return meals, nil
 }
 
-// CurrentMenu returns returns all meals served by a canteen on today's date.
-func (c *Canteen) CurrentMenu() (*Menu, error) {
-	date := time.Now()
-	return c.MenuOn(date)
-}
-
-// AllMenus returns all meals for all upcoming dates
-func (c *Canteen) AllMenus() ([]Menu, error) {
-	// Preallocate enough for a week
-	responseData := make([]Menu, 0, 7)
-
-	cid := strconv.Itoa(c.Id)
-	err := getUnmarshal(&responseData, "canteens", cid, "meals")
-	if err != nil {
-		return nil, fmt.Errorf("retrieve menus for canteen ID %d: %w", c.Id, err)
-	}
-
-	return responseData, err
-}
-
-// Meal returns a specific meal.
-//
-// A single meal is identified by the day it is served on and its ID.
-func (c *Canteen) Meal(date time.Time, mealId int) (*Meal, error) {
+// Get returns the meal with the given ID that the canteen serves on the
+// given date.
+func (s *MealsService) Get(ctx context.Context, canteenID int, date time.Time, mealID int) (*Meal, error) {
 	strDate := date.Format(DateLayout)
-	var responseObject Meal
-	cid := strconv.Itoa(c.Id)
-	mid := strconv.Itoa(mealId)
-	err := getUnmarshal(&responseObject, "canteens", cid, "days", strDate, "meals", mid)
-	if err != nil {
-		return nil, fmt.Errorf("retrieve meal ID %d served by canteen ID %d on %s: %w", mealId, c.Id, strDate, err)
+	var meal Meal
+	path := "canteens/" + strconv.Itoa(canteenID) + "/days/" + strDate + "/meals/" + strconv.Itoa(mealID)
+	if err := s.client.get(ctx, path, nil, &meal); err != nil {
+		return nil, fmt.Errorf("retrieve meal %d for canteen %d on %s: %w", mealID, canteenID, strDate, err)
 	}
-
-	return &responseObject, nil
+	return &meal, nil
 }
 
-// String returns a human-readable representation of a meal.
+// Upcoming returns a lazy iterator over the menus of all upcoming days on
+// which the canteen is open.
 //
-// Currently, this is simply the meal's name.
-func (m Meal) String() string {
-	return m.Name
+// Each iteration step fetches the meals for a single day, so memory usage
+// stays constant no matter how far ahead the canteen publishes its menu.
+// Closed days are skipped. The iterator yields each menu with a nil error;
+// on failure it yields the zero Menu together with a non-nil error and then
+// stops.
+func (s *MealsService) Upcoming(ctx context.Context, canteenID int) iter.Seq2[Menu, error] {
+	return func(yield func(Menu, error) bool) {
+		days, err := s.client.Days.List(ctx, canteenID)
+		if err != nil {
+			yield(Menu{}, err)
+			return
+		}
+
+		for _, day := range days {
+			if day.Closed {
+				continue
+			}
+			meals, err := s.List(ctx, canteenID, day.Date.Time)
+			if err != nil {
+				yield(Menu{}, err)
+				return
+			}
+			if !yield(Menu{Day: day, Meals: meals}, nil) {
+				return
+			}
+		}
+	}
 }

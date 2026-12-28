@@ -1,160 +1,217 @@
 package openmensa
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
+	"iter"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
+
+	json "encoding/json/v2"
 )
 
-// Canteen contains information associated with a specific canteen, cafe, cafeteria, etc.
+// Canteen is a cafeteria, mensa, or cafe listed on OpenMensa.
 type Canteen struct {
-	// Id is a unique identifier of the canteen.
-	Id int `json:"id"`
-	// Name of the canteen.
+	// ID is the unique identifier of the canteen.
+	ID int `json:"id"`
+	// Name is the name of the canteen.
 	Name string `json:"name"`
-	// City the canteen is located in.
+	// City is the city in which the canteen is located.
 	City string `json:"city"`
-	// Address of the canteen.
+	// Address is the street address of the canteen.
 	Address string `json:"address"`
-	// Geographic coordinates of the canteen.
-	Coordinates []float64 `json:"coordinates"`
+	// Coordinates are the geographic coordinates of the canteen.
+	// Canteens without coordinates in the API response have the zero value.
+	Coordinates Coordinates `json:"coordinates"`
 }
 
-// String returns a human-readable representation of the canteen.
-//
-// Currently, this is simply the canteen's name.
-func (c Canteen) String() string {
-	return c.Name
+// String returns the canteen's name.
+func (c Canteen) String() string { return c.Name }
+
+// Coordinates is a geographic position, given as latitude and longitude.
+type Coordinates struct {
+	// Lat is the latitude in degrees.
+	Lat float64
+	// Lng is the longitude in degrees.
+	Lng float64
 }
 
-// queryCanteens returns a list of all canteens and their metadata.
+// UnmarshalJSON decodes a "[lat, lng]" JSON array.
+// A JSON null leaves the coordinates at their zero value.
+func (c *Coordinates) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var pair [2]float64
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return fmt.Errorf("decode coordinates: %w", err)
+	}
+	c.Lat, c.Lng = pair[0], pair[1]
+	return nil
+}
+
+// CanteensService handles requests related to canteens.
 //
-// The parameter q allows for specific tuning of pagination and other parameters:
-// For more information see https://docs.openmensa.org/api/v2/canteens/#list-params
-func queryCanteens(q url.Values) ([]Canteen, error) {
-	currentPage := 1
+// Get it from [Client.Canteens].
+type CanteensService struct {
+	client *Client
+}
 
-	var allCanteens []Canteen
+// CanteensOption configures a canteen listing request.
+type CanteensOption func(*canteensQuery)
 
-	// Repeatedly query the next page until none are returned
-	for {
-		q.Set("page", strconv.Itoa(currentPage))
+type canteensQuery struct {
+	near           *[3]float64 // [lat, lng, dist]
+	ids            []int
+	hasCoordinates *bool
+	perPage        int
+}
 
-		// Grab data with custom page query
-		data, hdr, err := get(q, "canteens")
-		if err != nil {
-			return nil, fmt.Errorf("retrieve all canteens: %w", err)
+// Near restricts the result to canteens near the given position.
+// dist is the search radius in kilometres.
+func Near(lat, lng, dist float64) CanteensOption {
+	return func(q *canteensQuery) {
+		q.near = &[3]float64{lat, lng, dist}
+	}
+}
+
+// WithIDs restricts the result to the canteens with the given IDs.
+func WithIDs(ids ...int) CanteensOption {
+	return func(q *canteensQuery) { q.ids = ids }
+}
+
+// WithHasCoordinates restricts the result to canteens that do (yes is
+// true) or do not (yes is false) have coordinates.
+func WithHasCoordinates(yes bool) CanteensOption {
+	return func(q *canteensQuery) { q.hasCoordinates = &yes }
+}
+
+// WithPerPage sets the maximum number of canteens returned per page.
+// The API caps this value; requesting more does not cause an error.
+func WithPerPage(n int) CanteensOption {
+	return func(q *canteensQuery) { q.perPage = n }
+}
+
+// values renders the query as URL parameters.
+func (q *canteensQuery) values() url.Values {
+	v := url.Values{}
+	if q.near != nil {
+		v.Set("near[lat]", strconv.FormatFloat(q.near[0], 'f', -1, 64))
+		v.Set("near[lng]", strconv.FormatFloat(q.near[1], 'f', -1, 64))
+		v.Set("near[dist]", strconv.FormatFloat(q.near[2], 'f', -1, 64))
+	}
+	if len(q.ids) > 0 {
+		ids := make([]string, len(q.ids))
+		for i, id := range q.ids {
+			ids[i] = strconv.Itoa(id)
 		}
+		v.Set("ids", strings.Join(ids, ","))
+	}
+	if q.hasCoordinates != nil {
+		v.Set("hasCoordinates", strconv.FormatBool(*q.hasCoordinates))
+	}
+	if q.perPage > 0 {
+		v.Set("per_page", strconv.Itoa(q.perPage))
+	}
+	return v
+}
 
-		// Preallocate main mensa list if needed
-		if len(allCanteens) == 0 {
-			size, err := strconv.Atoi(hdr.Get("x-total-count"))
-			if err != nil {
-				return nil, fmt.Errorf("could not determine total mensa count: %w", err)
-			}
-			allCanteens = make([]Canteen, 0, size)
-		}
+// Get returns the canteen with the given ID.
+func (s *CanteensService) Get(ctx context.Context, id int) (*Canteen, error) {
+	var canteen Canteen
+	if err := s.client.get(ctx, "canteens/"+strconv.Itoa(id), nil, &canteen); err != nil {
+		return nil, fmt.Errorf("retrieve canteen %d: %w", id, err)
+	}
+	return &canteen, nil
+}
 
-		// Preallocate current page of mensas
-		size, err := strconv.Atoi(hdr.Get("x-per-page"))
-		if err != nil {
-			return nil, fmt.Errorf("could not determine page size: %w", err)
-		}
-		canteens := make([]Canteen, 0, size)
+// listURL builds the absolute URL for a canteen listing request.
+func (s *CanteensService) listURL(opts ...CanteensOption) (string, error) {
+	q := &canteensQuery{}
+	for _, opt := range opts {
+		opt(q)
+	}
+	return buildURL(s.client.endpoint, q.values(), "canteens")
+}
 
-		// Marshal the current page
-		err = json.Unmarshal(data, &canteens)
+// List returns the first page of canteens matching the given options.
+//
+// Most callers want [CanteensService.All], which transparently follows
+// pagination and returns every matching canteen.
+func (s *CanteensService) List(ctx context.Context, opts ...CanteensOption) ([]Canteen, error) {
+	u, err := s.listURL(opts...)
+	if err != nil {
+		return nil, err
+	}
+	var canteens []Canteen
+	if _, err := s.client.getPage(ctx, u, &canteens); err != nil {
+		return nil, fmt.Errorf("list canteens: %w", err)
+	}
+	return canteens, nil
+}
+
+// All returns every canteen matching the given options, transparently
+// following pagination.
+func (s *CanteensService) All(ctx context.Context, opts ...CanteensOption) ([]Canteen, error) {
+	var result []Canteen
+	for canteen, err := range s.Iterate(ctx, opts...) {
 		if err != nil {
 			return nil, err
 		}
+		result = append(result, canteen)
+	}
+	return result, nil
+}
 
-		// Check if we have reached the last page
-		totalPages, err := strconv.Atoi(hdr.Get("x-total-pages"))
+// Iterate returns a lazy iterator over all canteens matching the given
+// options.
+//
+// Pages are fetched on demand, so iteration stops as soon as the loop body
+// stops consuming values, and the context cancels any in-flight request.
+// The iterator yields each canteen with a nil error; on failure it yields
+// the zero Canteen together with a non-nil error and then stops.
+func (s *CanteensService) Iterate(ctx context.Context, opts ...CanteensOption) iter.Seq2[Canteen, error] {
+	return func(yield func(Canteen, error) bool) {
+		u, err := s.listURL(opts...)
 		if err != nil {
-			return nil, fmt.Errorf("could not determine total page count: %w", err)
+			yield(Canteen{}, err)
+			return
 		}
 
-		// Save and continue to next page
-		allCanteens = append(allCanteens, canteens...)
-		currentPage++
-
-		if currentPage > totalPages {
-			break
+		for u != "" {
+			var canteens []Canteen
+			u, err = s.client.getPage(ctx, u, &canteens)
+			if err != nil {
+				yield(Canteen{}, fmt.Errorf("list canteens: %w", err))
+				return
+			}
+			for _, canteen := range canteens {
+				if !yield(canteen, nil) {
+					return
+				}
+			}
 		}
 	}
-
-	return allCanteens, nil
 }
 
-// AllCanteens returns all canteens listed in OpenMensa
-func AllCanteens() ([]Canteen, error) {
-	q := url.Values{}
-	return queryCanteens(q)
-}
-
-// CanteensNear returns canteens in the radius of the given latitude and longitude
-func CanteensNear(latitude, longitude, distance float64) ([]Canteen, error) {
-	q := url.Values{}
-
-	lat := fmt.Sprintf("%f", latitude)
-	lng := fmt.Sprintf("%f", longitude)
-	dist := fmt.Sprintf("%f", distance)
-
-	q.Set("near[lat]", lat)
-	q.Set("near[lng]", lng)
-	q.Set("near[dist]", dist)
-
-	return queryCanteens(q)
-}
-
-// GetCanteen returns data about a specific canteen.
-func GetCanteen(canteenId int) (*Canteen, error) {
-	var responseObject Canteen
-	err := getUnmarshal(&responseObject, "canteens", strconv.Itoa(canteenId))
-	if err != nil {
-		return nil, fmt.Errorf("retrieve canteen with ID %d: %w", canteenId, err)
-	}
-	return &responseObject, nil
-}
-
-// GetCanteens retrieves multiple canteens specified by their IDs.
-func GetCanteens(canteenIds ...int) ([]Canteen, error) {
-	q := url.Values{}
-
-	// convert to string arraw
-	var stringIDs = make([]string, len(canteenIds))
-	for i := range canteenIds {
-		stringIDs[i] = strconv.Itoa(canteenIds[i])
-	}
-
-	idString := strings.Join(stringIDs, ",")
-	q.Set("ids", idString)
-
-	return queryCanteens(q)
-}
-
-// SearchCanteens returns a slice of canteens whose names match the given pattern
-func SearchCanteens(pattern string) ([]Canteen, error) {
-	all, err := AllCanteens()
+// Search returns all canteens whose name contains pattern, compared
+// case-insensitively.
+//
+// The OpenMensa API offers no text search, so this downloads every canteen
+// via [CanteensService.All] and filters the results client-side.
+func (s *CanteensService) Search(ctx context.Context, pattern string) ([]Canteen, error) {
+	all, err := s.All(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	needle := strings.ToLower(pattern)
 	var matches []Canteen
-
-	for _, c := range all {
-		matched, err := regexp.MatchString(pattern, c.Name)
-		if err != nil {
-			return nil, err
-		}
-
-		if matched {
-			matches = append(matches, c)
+	for _, canteen := range all {
+		if strings.Contains(strings.ToLower(canteen.Name), needle) {
+			matches = append(matches, canteen)
 		}
 	}
-
 	return matches, nil
 }

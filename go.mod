@@ -1,5 +1,3 @@
-module github.com/j0hax/go-openmensa
+module github.com/j0hax/go-openmensa/v2
 
-go 1.20
-
-retract v1.0.0 // Published accidentally.
+go 1.27

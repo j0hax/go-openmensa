@@ -1,0 +1,16 @@
+[
+  {
+    "id": 7,
+    "name": "Contine",
+    "city": "Hannover",
+    "address": "Callinstraße 3, 30167 Hannover",
+    "coordinates": [52.383, 9.7197]
+  },
+  {
+    "id": 8,
+    "name": "Mensa Universität Hannover",
+    "city": "Hannover",
+    "address": "Lange Laube 18, 30159 Hannover",
+    "coordinates": [52.377, 9.739]
+  }
+]
